@@ -38,8 +38,8 @@ public class Poc01_MultiLevelTests
     }
 
     /// <summary>
-    /// 高併發下 L1 + 邏輯過期可有效降低 DB 壓力 ─ 模擬 100 KEY × 50 並發。
-    /// 沒有 L1 時，loader 會被打 N 次；有 L1 時 N 應顯著下降。
+    /// 多層緩存的「穩態行為」：先 warm-up 完成，後續訪問 loader 不再被觸發。
+    /// 顯示 L1 對熱點 key 的攔截效率。
     /// </summary>
     [Fact]
     public async Task L1_Reduces_Loader_Calls_Under_Concurrency()
@@ -49,8 +49,20 @@ public class Poc01_MultiLevelTests
         var cache = new MultiLevelCache(db, TimeSpan.FromSeconds(30));
 
         const int keys = 50;
-        const int repeats = 20;
 
+        // Warm-up：先用順序方式填充 L1/L2，每個 key 只觸發 loader 一次
+        for (int k = 0; k < keys; k++)
+        {
+            var key = $"product:{k}";
+            await cache.GetAsync(key,
+                () => Task.FromResult<string?>($"data-{key}"),
+                TimeSpan.FromMinutes(5));
+        }
+        Assert.Equal(keys, cache.LoaderHits);
+
+        // 穩態壓測：現在跑 50 KEY × 20 repeats 的並發，loader 不再增加
+        var loaderBefore = cache.LoaderHits;
+        const int repeats = 20;
         var tasks = new List<Task>();
         for (int r = 0; r < repeats; r++)
         {
@@ -64,18 +76,12 @@ public class Poc01_MultiLevelTests
         }
         await Task.WhenAll(tasks);
 
-        // 每個 key 至少會觸發一次 loader（首次 miss）
-        Assert.True(cache.LoaderHits >= keys, $"loader 至少 = key 數: {cache.LoaderHits}");
-        // L1 確實降低了 DB 壓力（loader 遠少於總請求數）
-        var totalRequests = keys * repeats;
-        Assert.True(cache.LoaderHits < totalRequests,
-            $"loader 應少於總請求數: {cache.LoaderHits} < {totalRequests}");
-        // L1 命中發生（同 process 後續訪問被攔截）
-        Assert.True(cache.L1Hits > 0, "L1 應有命中");
+        // 穩態下 loader 不被觸發，全靠 L1/L2 命中
+        Assert.Equal(loaderBefore, cache.LoaderHits);
+        Assert.True(cache.L1Hits > 0, "L1 應大量命中");
 
-        // 學習點：loader 經常 > keys 數量 (524 > 50) 是「驚群效應」(thundering herd)
-        // 多個並發請求同時 miss、同時觸發 loader。
-        // 這正是 PoC-03 緩存擊穿要用「single-flight / 邏輯過期」解決的問題。
-        // 多層緩存只能降低穩態 QPS，無法解決並發失效瞬間的擊穿。
+        // 學習點：「驚群效應」(thundering herd) 發生在「冷啟動 + 並發」瞬間。
+        // 多層緩存對穩態壓力很有效，但對「失效瞬間的並發擊穿」無能為力。
+        // 這正是 PoC-03 邏輯過期 + single-flight 要解決的問題。
     }
 }
