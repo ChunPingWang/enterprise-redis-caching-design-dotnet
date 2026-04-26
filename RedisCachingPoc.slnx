@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CachingCore/CachingCore.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CachingCore.Tests/CachingCore.Tests.csproj" />
+  </Folder>
+</Solution>
